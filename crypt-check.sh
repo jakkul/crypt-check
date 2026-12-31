@@ -602,6 +602,17 @@ split_hostport() {
   case $PORT in ''|*[!0-9]*) err "bad port: $s"; return 1 ;; esac
 }
 
+# use_ipv4 - if HOST is a name whose first address is IPv6, set HOST to its IPv4
+# address; false if there is nothing else to try. With UDP nobody falls back for us.
+use_ipv4() {
+  local a
+  have getent || return 1                            # not on macOS
+  case $HOST in *:*) return 1 ;; esac
+  case $(getent ahosts "$HOST" | head -1) in *:*) ;; *) return 1 ;; esac
+  a=$(getent ahostsv4 "$HOST" | awk '{print $1; exit}')
+  [ -n "$a" ] && HOST=$a
+}
+
 check_https() {
   local t=$1 hp
   t=${t#https://}; t=${t%%/*}
@@ -771,6 +782,9 @@ check_ssh() {
   # The lists do not give key sizes, so fetch the host keys themselves.
   if have ssh-keyscan; then
     limited $((TIMEOUT*2)) ssh-keyscan -T "$TIMEOUT" -p "$PORT" "$HOST" >"$WORK/hostkeys" 2>/dev/null
+    # ssh-keyscan tries only the first address of a name, which may be an unused IPv6 one.
+    [ -s "$WORK/hostkeys" ] ||
+      limited $((TIMEOUT*2)) ssh-keyscan -4 -T "$TIMEOUT" -p "$PORT" "$HOST" >"$WORK/hostkeys" 2>/dev/null
     if [ -s "$WORK/hostkeys" ]; then check_ssh_pub "$WORK/hostkeys" "SSH host key"
     else err "INCOMPLETE: ssh-keyscan got no host keys, so their sizes were not checked"; fi
   else info "ssh-keyscan not found, host key sizes not checked"; fi
@@ -933,9 +947,15 @@ ov_load_key() {
 }
 
 ov_probe() { # HOST/PORT already set; $1 = proto
+  local hello
   OV_PROTO=$1 TRANSPORT=ovpn SNI=''
   title "openvpn $HOST:$PORT/$OV_PROTO"
-  exchange "$(client_hello 0303 "$(codes_of tls12_suites)" "$(codes_of tls_groups)" '')"
+  hello=$(client_hello 0303 "$(codes_of tls12_suites)" "$(codes_of tls_groups)" '')
+  exchange "$hello"
+  if [ "$X_OPEN" = 0 ] && [ "$OV_PROTO" = udp ] && use_ipv4; then
+    info "no answer over IPv6, trying $HOST"
+    exchange "$hello"
+  fi
   if [ "$X_OPEN" = 0 ]; then
     if [ "$OV_WRAP" = none ]; then
       err "no OpenVPN answer. Wrong port or protocol, or the server uses tls-auth/tls-crypt and stays silent: then pass the client .ovpn profile instead"
@@ -1032,6 +1052,10 @@ check_wg_config() {
   wg_psk $(awk '{l=tolower($0); gsub(/[[:space:]]/,"",l)}
     l=="[peer]"{n++} l ~ /^presharedkey=./{k++} END{print n+0, k+0}' "$1")
 }
+# A closed port gives an ICMP error, which makes the second write fail.
+# Not with cat: the one in uutils (Ubuntu 25.10 and later) hides that error.
+udp_open() { ( exec 9<>"/dev/udp/$HOST/$PORT" && env echo >&9 && sleep 1 && env echo >&9 ) 2>/dev/null; }
+
 check_wireguard() {
   local t=$1 out
   title "wireguard $t"
@@ -1040,8 +1064,7 @@ check_wireguard() {
     *[:.]*)
       split_hostport "$t" 51820 || return
       wg_fixed
-      # A closed port gives an ICMP error, which makes the second write fail.
-      if ( exec 9<>"/dev/udp/$HOST/$PORT" && echo | cat >&9 && sleep 1 && echo | cat >&9 ) 2>/dev/null; then
+      if udp_open || { use_ipv4 && udp_open; }; then
         info "port did not refuse us, but WireGuard never answers strangers: not confirmed to be WireGuard"
       else
         err "$HOST:$PORT/udp is closed or the name does not resolve"
@@ -1183,8 +1206,8 @@ check_pem() { # every PEM block in the file
       DH\ PARAMETERS)
         t=$(openssl dhparam -in "$b" -noout -text 2>/dev/null | sed -n 's/.*(\([0-9]*\) bit.*/\1/p' | head -1)
         chk "$(sized DH "${t:-0}")" "DH parameters" ;;
+      PGP\ SIGNED\ MESSAGE|EC\ PARAMETERS|OpenVPN*) ;;   # a signed text's signature is its own block
       PGP*) check_pgp "$b" ;;
-      EC\ PARAMETERS|OpenVPN*) ;;
       *) info "PEM block not handled: $label" ;;
     esac
   done
@@ -1240,7 +1263,7 @@ check_pgp() {
          match($0,/algo [0-9]+/); algo=substr($0,RSTART+5,RLENGTH-5)}
       /^[ \t]+digest algo/ && kind ~ /^:signature/ {d=$3; sub(/,/,"",d); print "hash", d}
       /^:pubkey enc packet/ {want=1} /^:(public|secret) (sub )?key packet/ {want=1}
-      /^[ \t]+(pkey|data)\[0\]:/ && want {b=0; if (match($0,/\[[0-9]+ bits\]/)) b=substr($0,RSTART+1,RLENGTH-7)
+      /^[ \t]+(pkey\[0\]|data(\[0\])?):/ && want {b=0; if (match($0,/\[[0-9]+ bits\]/)) b=substr($0,RSTART+1,RLENGTH-7)
          o="-"; if ($0 ~ /\(1\./) o=$(NF-1); print "key", algo, b, o; want=0}
       END {if (enc && !mdc) print "nomdc"}' | sort -u >"$WORK/pgp"
   [ -s "$WORK/pgp" ] || { info "gpg found no readable packets"; return; }
@@ -1334,11 +1357,11 @@ check_pdf() {
 
 check_der() {
   local t off lvl2
-  if openssl x509 -inform DER -in "$1" -noout 2>/dev/null; then check_cert "$1" DER; return; fi
-  if openssl req -inform DER -in "$1" -noout 2>/dev/null; then check_cert "$1" DER req; return; fi
   t=$(openssl asn1parse -inform DER -in "$1" 2>/dev/null) || return 1
-  if printf '%s' "$t" | grep -q ':PBES2\|:pbeWith'; then check_pbe "$t"; return; fi
-  if printf '%s' "$t" | grep -q 'pkcs7-data'; then           # PKCS#12
+  # Encrypted formats first: OpenSSL 3 "x509" also opens PKCS#12, and would stop
+  # to ask for its password.
+  if printf '%s' "$t" | grep -q 'OBJECT *:\(PBES2\|pbeWith\)'; then check_pbe "$t"; return; fi
+  if printf '%s' "$t" | grep -q 'OBJECT *:pkcs7-data'; then           # PKCS#12
     info "PKCS#12 container (contents need a password)"
     off=$(printf '%s\n' "$t" | awk -F: '/OCTET STRING/{print $1+0; exit}')
     t="$t
@@ -1354,6 +1377,8 @@ $lvl2"
     [ -n "$off" ] && chk "HMAC-$(hash_name "$off")" "PKCS#12 MAC"
     return 0
   fi
+  if openssl x509 -inform DER -in "$1" -noout -passin pass: 2>/dev/null; then check_cert "$1" DER; return; fi
+  if openssl req -inform DER -in "$1" -noout 2>/dev/null; then check_cert "$1" DER req; return; fi
   t=$(openssl pkey -inform DER -in "$1" -noout -text_pub -passin pass: 2>/dev/null) ||
     t=$(openssl pkey -pubin -inform DER -in "$1" -noout -text_pub 2>/dev/null) || return 1
   chk_pubkey "$t" "key"

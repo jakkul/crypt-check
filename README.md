@@ -10,7 +10,8 @@ OpenVPN and WireGuard endpoints use, and rates each one against a built-in dicti
 - Optional: `ssh-keygen` and `ssh-keyscan` (SSH keys), `gpg` (PGP files), `zipinfo` (ZIP files),
   `wg` (local WireGuard interfaces)
 
-Tested on macOS with bash 3.2 and 5.3. Written for Linux too, but not yet run there.
+Tested on Linux (Ubuntu with bash 5.3, OpenSSL 3.5; also with BusyBox tools) and on
+macOS with bash 3.2 and 5.3.
 
 ## Usage
 
@@ -122,9 +123,13 @@ The dictionary is a snapshot and does not update itself.
 
 ## Tests
 
-`./test.sh` checks the script with throwaway keys and local servers, in about 10 seconds.
-It needs `perl` and `ssh-keygen`; tests that need `python3`, `zip` or `shellcheck` are
-skipped if those are missing. SSH server scans, PGP, LUKS, age and PDF are not tested.
+`./test.sh` checks the script with throwaway keys and local servers, in about 15 seconds,
+without root. It needs `perl` and `ssh-keygen`; tests that need `gpg`, `cryptsetup`, `sshd`,
+`openvpn`, `python3`, `zip` or `shellcheck` are skipped if those are missing.
+
+The age and PDF samples are hand-made, not written by real tools. OpenVPN scans are stopped
+once the TLS versions are known, because a whole one takes about a minute. Local WireGuard
+interfaces (`wg`) are not tested.
 
 ## Limits
 
