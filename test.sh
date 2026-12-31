@@ -169,6 +169,17 @@ scan directory           file tree
 scan several-files       file rsa.pem small.pem
 scan https-closed        https 127.0.0.1:1
 scan ssh-closed          ssh 127.0.0.1:1
+# Hybrid post-quantum keys need OpenSSH 10.6+, so a stand-in prints what its ssh-keygen -l does.
+mkdir stub
+cat >stub/ssh-keygen <<'SH'
+#!/bin/sh
+echo '512 SHA256:x a (MLDSA44-ED25519)'
+echo '512 SHA256:x b (MLDSA87-P384)'
+echo '512 SHA256:x c (MLDSA87-P384-CERT)'
+SH
+chmod +x stub/ssh-keygen
+echo 'ssh-mldsa87-p384 AAAA' >mldsa.pub
+PATH=$T/stub:$PATH scan ssh-key-mldsa file mldsa.pub
 scan openvpn-closed      openvpn 127.0.0.1:1
 scan wireguard-closed    wireguard 127.0.0.1:1
 
@@ -323,6 +334,7 @@ expect directory         0 'with space/rsa.pem' '2 file\(s\) scanned, 1 with not
 expect several-files     1 '1 interim, 0 deprecated, 1 obsolete'
 expect https-closed      2 'cannot reach 127.0.0.1:1'
 expect ssh-closed        2 'cannot reach 127.0.0.1:1'
+expect ssh-key-mldsa     0 'SAFE +ML-DSA-44 +SSH public key' 'SAFE +ML-DSA-87 +SSH public key' '!ML-DSA-(384|25519| )'
 expect openvpn-closed    2 'no OpenVPN answer'
 expect wireguard-closed  2 'closed or the name does not resolve'
 

@@ -340,6 +340,10 @@ weakest() {
 sized() { # sized RSA 1024 -> RSA-SMALL-1024
   if [ "$2" -lt 2048 ]; then echo "$1-SMALL-$2"; else echo "$1-$2"; fi
 }
+mldsa_name() { # ssh-mldsa87-p384, MLDSA87-P384-CERT -> ML-DSA-87; ML-DSA carries a hybrid's rating
+  local n=${1#*[Dd][Ss][Aa]}
+  n=${n#-}; echo "ML-DSA-${n%%[!0-9]*}"
+}
 curve_name() {
   case $(upper "$1") in
     PRIME256V1|SECP256R1|NISTP256|P-256) echo P-256 ;;
@@ -668,7 +672,7 @@ ssh_parts() {
         ssh-rsa) echo RSA SHA1 ;; rsa-sha2-*) echo RSA ;;   # real size: ssh-keyscan
         ssh-dss) echo DSA-1024 SHA1 ;; ssh-ed25519) echo ED25519 ;; ssh-ed448) echo ED448 ;;
         ecdsa-sha2-nistp*) curve_name "${n#ecdsa-sha2-}" ;;
-        ssh-mldsa*) echo "ML-DSA-$(printf '%s' "$n" | tr -dc 0-9)" ;;
+        ssh-mldsa*) mldsa_name "$n" ;;
         *) echo "$n" ;;
       esac ;;
     enc) case $n in
@@ -1239,7 +1243,7 @@ check_ssh_pub() { # FILE ROLE; also authorized_keys and known_hosts
       RSA*) type=$(sized RSA "$bits") ;;
       ECDSA*) case $bits in 256|384|521) type=P-$bits ;; esac ;;
       DSA*) type=DSA-$bits ;;
-      ML-DSA*|MLDSA*) type=ML-DSA-${type##*[!0-9]} ;;
+      ML-DSA*|MLDSA*) type=$(mldsa_name "$type") ;;
     esac
     if [ "$n" -gt 1 ]; then chk "$type" "$2 (x$n)"; else chk "$type" "$2"; fi
   done <"$WORK/ssh"
