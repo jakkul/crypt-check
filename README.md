@@ -13,6 +13,8 @@ OpenVPN and WireGuard endpoints use, and rates each one against a built-in dicti
 Tested on Linux (Ubuntu with bash 5.3, OpenSSL 3.5; also with BusyBox tools) and on
 macOS with bash 3.2 and 5.3.
 
+Yes, I vibed it.
+
 ## Usage
 
 ```sh
