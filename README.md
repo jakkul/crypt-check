@@ -3,6 +3,8 @@
 A bash script that reports which cryptographic algorithms files, HTTPS, SSH,
 OpenVPN and WireGuard endpoints use, and rates each one against a built-in dictionary.
 
+This script checks whether the cryptography being used is considered safe as of 31st Dec of 2026.
+
 ## Requirements
 
 - bash 3.2 or newer (the stock macOS version is enough)
